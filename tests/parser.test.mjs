@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseCommand, tokenize } from '../dist/parser.js';
@@ -25,4 +26,15 @@ describe('parser', () => {
   it('rejects non-command input', () => {
     assert.throws(() => parseCommand('hello'), /Commands must begin with \$/);
   });
+});
+
+it('prints command-line help offline for both standard flags', () => {
+  for (const flag of ['--help', '-h']) {
+    const result = spawnSync(process.execPath, ['dist/index.js', flag], {
+      encoding: 'utf8', env: { ...process.env, MOMOAI_BASE_URL: 'http://127.0.0.1:1' }
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Commands:/);
+    assert.match(result.stdout, /exchange balance/);
+  }
 });

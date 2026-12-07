@@ -87,7 +87,9 @@ async function runLine(line: string, confirmTool?: ConfirmTool) {
 }
 
 async function main() {
-  const direct = process.argv.slice(2).map((arg) => {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) return help();
+  const direct = args.map((arg) => {
     if (!/[\s"'\\]/.test(arg)) return arg;
     return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   }).join(' ');
