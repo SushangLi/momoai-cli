@@ -12,6 +12,7 @@ export interface RequestOptions {
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
   method?: string;
+  requestId?: string;
 }
 
 export class MomoClient {
@@ -37,19 +38,23 @@ export class MomoClient {
       headers.Authorization = `Bearer ${momoKey}`;
     }
 
+    if (options.requestId) headers['X-Client-Request-Id'] = options.requestId;
+    const pendingPurchase = () => new CliError(`成交状态待核实 / Purchase status unconfirmed. Request ID: ${options.requestId}`);
     let body: BodyInit | undefined;
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(options.body);
     }
 
-    const response = await fetch(url, {
-      method: options.method || (body ? 'POST' : 'GET'),
-      headers,
-      body
-    });
-
-    const text = await response.text();
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetch(url, { method: options.method || (body ? 'POST' : 'GET'), headers, body });
+      text = await response.text();
+    } catch (error) {
+      if (options.requestId) throw pendingPurchase();
+      throw error;
+    }
     let payload: any = {};
     if (text) {
       try {
@@ -59,9 +64,10 @@ export class MomoClient {
       }
     }
 
+    if (options.requestId && (response.status >= 500 || (response.ok && payload?.success !== false && !payload?.data))) throw pendingPurchase();
     if (!response.ok || payload.success === false) {
       const message = payload.error?.message || payload.error || payload.message || `HTTP ${response.status}`;
-      throw new CliError(message, response.status);
+      throw new CliError(options.requestId ? `${message} (Request ID: ${options.requestId})` : message, response.status);
     }
 
     return payload as T;

@@ -23,6 +23,18 @@ describe('marketplace services', () => {
     delete process.env.MOMOAI_KEY;
   });
 
+  it('reports the request ID when a buy response is lost, without resubmitting', async () => {
+    let calls = 0;
+    let requestId;
+    globalThis.fetch = async (_url, init) => {
+      calls++;
+      requestId = init.headers['X-Client-Request-Id'];
+      throw new TypeError('connection closed');
+    };
+    await assert.rejects(exchangeBuy(42, 1000, 12), error => error.message.includes(requestId) && error.message.includes('成交状态待核实'));
+    assert.equal(calls, 1);
+  });
+
   it('sends token purchase requests with the expected auth and max unit price', async () => {
     const calls = [];
     globalThis.fetch = async (input, init = {}) => {
@@ -47,6 +59,8 @@ describe('marketplace services', () => {
 
     assert.equal(result.agent, 42);
     assert.equal(result.credits_used, 12);
+    assert.match(result.request_id, /^[0-9a-f-]{36}$/);
+    assert.equal(calls[0].init.headers['X-Client-Request-Id'], result.request_id);
     assert.equal(calls[0].url, 'https://platform.example.test/api/cli/exchange/buy');
     assert.equal(calls[0].init.method, 'POST');
     assert.equal(calls[0].init.headers.Authorization, 'Bearer test-momo-key');

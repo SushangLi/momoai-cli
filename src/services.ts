@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { MomoClient } from './client.js';
 import type { ResolvedAgentConfig } from './config.js';
 
@@ -121,11 +122,13 @@ export async function exchangeListings(agentId?: number, authToken?: string) {
 }
 
 export async function exchangeBuy(agentId: number, tokens: number, maxPrice: number, authToken?: string) {
+  const requestId = randomUUID();
   const response = await new MomoClient().request<any>('/api/cli/exchange/buy', {
-    authToken,
+    authToken, requestId,
     body: { agent_id: agentId, tokens, max_price: maxPrice }
   });
   return {
+    request_id: requestId,
     agent: response.data.agent_id,
     tokens_bought: response.data.tokens_bought,
     tokens_remaining: response.data.tokens_remaining,
