@@ -104,7 +104,10 @@ async function main() {
   }).join(' ');
   if (direct) {
     const firstToken = direct.trim().split(/\s+/)[0].replace(/^\$/, '');
-    if (direct.trim().startsWith('$') || cliCommands.has(firstToken)) {
+    if (firstToken === 'x402') {
+      const { x402ShellCommand } = await import('./commands/x402.js');
+      await x402ShellCommand(args.slice(1), direct.startsWith('$') ? direct : `$${direct}`);
+    } else if (direct.trim().startsWith('$') || cliCommands.has(firstToken)) {
       await runLine(direct.startsWith('$') ? direct : `$${direct}`);
     } else {
       await sendChat(direct);

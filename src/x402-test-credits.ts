@@ -1,4 +1,5 @@
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from '@x402/core/http';
+import type { PaymentRequirements } from '@x402/core/types';
 import { getAddress, type Hex } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { expectedPayee, parseUSDC, trustedX402Url, X402_ASSET, X402_NETWORK } from './x402.js';
@@ -82,6 +83,16 @@ async function readJson(response: Response) {
 
 function testCreditClient(origin: string) {
   const url = trustedX402Url(origin, PATH);
+  const configuredOrigin = process.env.MOMOAI_X402_TEST_ORIGIN;
+  if (!configuredOrigin) throw new Error('Set MOMOAI_X402_TEST_ORIGIN to the trusted test-credit server origin.');
+  let pinnedOrigin: string;
+  try {
+    pinnedOrigin = trustedX402Url(configuredOrigin, PATH).origin;
+  } catch {
+    throw new Error('MOMOAI_X402_TEST_ORIGIN must be an HTTPS origin without credentials or a path (HTTP is allowed only on loopback).');
+  }
+  if (url.origin !== pinnedOrigin) throw new Error('--origin must match MOMOAI_X402_TEST_ORIGIN.');
+
   const token = process.env.MOMOAI_X402_TEST_TOKEN;
   if (!token || !TOKEN.test(token) || token.length !== 53) {
     throw new Error('Set MOMOAI_X402_TEST_TOKEN to the dedicated x402_test_ bearer token; never use a main API key.');
@@ -145,7 +156,18 @@ function decodeQuote(response: Response, url: URL) {
       offer.extra.name !== 'USDC' || offer.extra.version !== '2' || Object.keys(offer.extra).length !== 2) {
     throw new Error('Only Base Sepolia exact test USDC quotes are supported. No payment was sent.');
   }
-  return { resource: quote.resource, accepted: offer };
+  const { description, mimeType } = quote.resource;
+  return {
+    resource: {
+      url: url.href,
+      ...(mimeType ? { mimeType } : {}),
+      ...(typeof description === 'string' && description.length <= 256 && !/[\u0000-\u001f\u007f-\u009f]/.test(description) ? { description } : {}),
+    },
+    accepted: {
+      scheme: offer.scheme, network: offer.network, asset: offer.asset, payTo: offer.payTo,
+      amount: offer.amount, maxTimeoutSeconds: offer.maxTimeoutSeconds, extra: { name: 'USDC', version: '2' },
+    } satisfies PaymentRequirements,
+  };
 }
 
 function digits(value: unknown): value is string {
@@ -278,11 +300,12 @@ export async function autoTopUpTestCredits(origin: string, recipient: string, ma
     const result = await credited(settled, scope, orderId, hash, credits);
     if (result) return result;
   }
-  if (settled.status === 202 && !hash) {
-    // A transaction in a pending reply is a reconciliation hint, not proof of settlement.
+  if (settled.status === 202) {
     const pending = await readJson(settled);
-    if (pending?.order_id === orderId && activeState(pending.state) && transactionHash(pending.transaction)) {
-      throw uncertain(orderId, pending.transaction);
+    if (pending?.order_id === orderId && pending.state === 'pending' &&
+        (pending.transaction === undefined || transactionHash(pending.transaction))) {
+      // A hash in a pending reply is only a hint for explicit reconciliation, not proof of finalization.
+      return { ...scope, order_id: orderId, state: 'pending', ...(pending.transaction ? { transaction: pending.transaction } : {}) };
     }
   }
   discard(settled);

@@ -42,6 +42,8 @@ function settlement(body = credited, header = receipt, status = 200) {
 function mock(t, respond) {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (destination, init) => {
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push(body?.action ?? 'status');
     assert.equal(String(destination), endpoint);
     assert.equal(init.redirect, 'error');
     assert.equal(init.credentials, 'omit');
@@ -50,11 +52,9 @@ function mock(t, respond) {
     const headers = new Headers(init.headers);
     assert.equal(headers.get('authorization'), `Bearer ${token}`);
     const encoded = headers.get('payment-signature');
-    const body = init.body ? JSON.parse(init.body) : undefined;
     assert.equal(init.method, body ? 'POST' : 'GET');
     assert.equal(headers.get('content-type'), body ? 'application/json' : null);
     assert.equal(Boolean(encoded), body?.action === 'pay');
-    calls.push(body?.action ?? 'status');
     return respond(body, encoded);
   });
   return calls;
@@ -65,6 +65,38 @@ function topUp(readKey = neverRead, cap = '0.01', address = recipient) {
 }
 
 process.env.MOMOAI_X402_TEST_TOKEN = token;
+process.env.MOMOAI_X402_TEST_ORIGIN = origin;
+
+test('all test-credit operations require a valid canonical origin pin before sending the bearer', async t => {
+  const calls = mock(t, () => assert.fail('must not make a request before checking the origin pin'));
+  t.after(() => { process.env.MOMOAI_X402_TEST_ORIGIN = origin; });
+  for (const [configured, requested] of [
+    [undefined, origin], ['', origin], [`${origin}/.`, origin], [`${origin}/?`, origin], [`${origin}/#`, origin],
+    [`${origin}\n`, origin], ['https://user:pass@test.momo.example', origin], ['http://test.momo.example', origin],
+    ['https://other.example', origin], [`${origin}:8443`, origin], ['https://localhost', 'http://localhost'],
+    ['http://127.0.0.1:18888', 'http://localhost:18888'],
+  ]) {
+    if (configured === undefined) delete process.env.MOMOAI_X402_TEST_ORIGIN;
+    else process.env.MOMOAI_X402_TEST_ORIGIN = configured;
+    await assert.rejects(async () => getTestCreditStatus(requested), /MOMOAI_X402_TEST_ORIGIN/);
+    await assert.rejects(autoTopUpTestCredits(requested, recipient, '0.01', neverRead), /MOMOAI_X402_TEST_ORIGIN/);
+    await assert.rejects(reconcileTestCredits(requested, orderId, tx), /MOMOAI_X402_TEST_ORIGIN/);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('the origin pin accepts canonical equivalents in both environment and argv', async t => {
+  const sufficient = { ...status, balance: 55, low_credit: false };
+  const calls = mock(t, body => body ? Response.json({ order_id: orderId, state: 'pending' }, { status: 202 }) : Response.json(sufficient));
+  t.after(() => { process.env.MOMOAI_X402_TEST_ORIGIN = origin; });
+  process.env.MOMOAI_X402_TEST_ORIGIN = 'HTTPS://TEST.MOMO.EXAMPLE:443/';
+  assert.deepEqual(await getTestCreditStatus(origin), sufficient);
+  process.env.MOMOAI_X402_TEST_ORIGIN = origin;
+  const alternate = 'https://TEST.MOMO.EXAMPLE:443/';
+  assert.equal((await autoTopUpTestCredits(alternate, recipient, '0.01', neverRead)).state, 'sufficient');
+  assert.deepEqual(await reconcileTestCredits(alternate, orderId), { network: X402_NETWORK, account, order_id: orderId, state: 'pending' });
+  assert.deepEqual(calls, ['status', 'status', 'status', 'reconcile']);
+});
 
 test('rejects missing or wrong bearer, unsafe origin, and unbounded consent inputs before any request', async t => {
   const calls = mock(t, () => assert.fail('must not contact an untrusted endpoint'));
@@ -164,7 +196,10 @@ test('one pay signs precisely the accepted Base Sepolia quote and the order-issu
   const issued = order();
   const calls = mock(t, async (body, header) => {
     if (!body) return Response.json(status);
-    if (body.action === 'open') return challenge(issued);
+    if (body.action === 'open') return challenge(issued, {
+      ...quote, resource: { ...quote.resource, tags: ['not forwarded'], serviceName: 'not forwarded' },
+      accepts: [{ ...offer, unknown: 'not forwarded' }],
+    });
     assert.deepEqual(body, { action: 'pay', order_id: orderId });
     const payment = decodePaymentSignatureHeader(header);
     assert.equal(payment.x402Version, 2);
@@ -187,7 +222,31 @@ test('one pay signs precisely the accepted Base Sepolia quote and the order-issu
   assert.deepEqual(calls, ['status', 'open', 'pay']);
 });
 
-test('expiry while reading stdin prevents pay; signed timeout or invalid success never retries, redirects or reconciles', async t => {
+test('a valid signed 202 reports pending once, with no credit or automatic reconciliation', async t => {
+  let next;
+  const calls = mock(t, body => {
+    if (!body) return Response.json(status);
+    if (body.action === 'open') return challenge();
+    assert.deepEqual(body, { action: 'pay', order_id: orderId });
+    return next();
+  });
+  const pending = { order_id: orderId, state: 'pending' };
+  for (const [transaction, response] of [
+    [undefined, () => Response.json(pending, { status: 202 })],
+    [tx, () => Response.json({ ...pending, transaction: tx }, { status: 202 })],
+    [tx, () => settlement({ ...credited, ...pending }, receipt, 202)],
+  ]) {
+    next = response;
+    let keyReads = 0;
+    assert.deepEqual(await topUp(async () => { keyReads++; return key; }), {
+      ...pending, network: X402_NETWORK, account, ...(transaction ? { transaction } : {}),
+    });
+    assert.equal(keyReads, 1);
+    assert.deepEqual(calls.splice(0), ['status', 'open', 'pay']);
+  }
+});
+
+test('expiry while reading stdin prevents pay; signed timeout or malformed responses never retry, redirect or reconcile', async t => {
   let next;
   const calls = mock(t, body => {
     if (!body) return Response.json(status);
@@ -200,10 +259,17 @@ test('expiry while reading stdin prevents pay; signed timeout or invalid success
     await assert.rejects(topUp(async () => { Date.now = () => now() + 120_000; return key; }), /expired/);
   } finally { Date.now = now; }
   assert.deepEqual(calls.splice(0), ['status', 'open']);
-  next = () => Response.json({ order_id: orderId, state: 'pending', transaction: tx }, { status: 202 });
-  await assert.rejects(topUp(async () => key), error => error.message.includes(orderId) && error.message.includes(tx) && /No automatic retry/.test(error.message));
-  assert.deepEqual(calls.splice(0), ['status', 'open', 'pay']);
-  for (next of [() => { throw new Error('simulated timeout or blocked redirect'); }, () => settlement(credited, receipt, 502),
+  const pending = { order_id: orderId, state: 'pending' };
+  for (next of [
+    ...[{ ...pending, order_id: orderId.toUpperCase() }, { ...pending, order_id: undefined },
+      { ...pending, state: 'open' }, { ...pending, state: 'Pending' }, { ...pending, state: undefined },
+      { ...pending, transaction: null }, { ...pending, transaction: 1 }, { ...pending, transaction: '0xff' },
+      { ...pending, transaction: `0x${'0'.repeat(64)}` }, { ...pending, transaction: `${tx}\n` },
+    ].map(body => () => Response.json(body, { status: 202 })),
+    () => new Response(null, { status: 202 }), () => new Response('not valid JSON', { status: 202 }),
+    () => new Response(JSON.stringify(pending) + ' '.repeat(17 * 1024), { status: 202 }),
+    () => new Response(new ReadableStream({ start(controller) { controller.error(new Error('simulated response body loss')); } }), { status: 202 }),
+    () => { throw new Error('simulated timeout or blocked redirect'); }, () => settlement(credited, receipt, 502),
     () => settlement(credited, { ...receipt, network: 'eip155:8453' }), () => settlement(credited, { ...receipt, payer: recipient }),
     () => settlement(credited, { ...receipt, amount: '10001' }), () => settlement({ ...credited, account: 'other' }),
     () => settlement({ ...credited, order_id: 'other' }), () => settlement({ ...credited, credited: 500 }),
@@ -213,32 +279,38 @@ test('expiry while reading stdin prevents pay; signed timeout or invalid success
   }
 });
 
-function runCli(mode, args) {
-  // Preload the actual executable with an in-process fetch stub. Keep stdin open and never write a key:
-  // any accidental read on a no-payment path would hang and cause the subprocess test to fail.
+function runCli(mode, args, { env = process.env, input } = {}) {
+  // Preload the actual executable with an in-process fetch stub. Keep stdin open on unsigned paths
+  // so any unexpected wallet key read causes the subprocess test to fail.
   const fixture = `
     const status = ${JSON.stringify(status)}; const calls = [];
+    const mode = ${JSON.stringify(mode)};
     process.on('exit', () => console.error('MOCK_REQUESTS=' + calls.join(',')));
     globalThis.fetch = async (url, init) => {
       const body = init.body ? JSON.parse(init.body) : undefined;
+      calls.push(body?.action ?? 'status');
       const headers = new Headers(init.headers);
-      if (String(url) !== ${JSON.stringify(endpoint)} || headers.has('payment-signature') ||
+      const signed = mode === 'signed-pending' && body?.action === 'pay';
+      if (String(url) !== ${JSON.stringify(endpoint)} || headers.has('payment-signature') !== signed ||
         headers.get('authorization') !== ${JSON.stringify(`Bearer ${token}`)} || init.redirect !== 'error') {
         throw Error('unsafe request');
       }
-      calls.push(body?.action ?? 'status');
-      if (body?.action === 'open') return new Response(null, { status: 409 });
+      if (body?.action === 'open') return mode === 'signed-pending'
+        ? Response.json(${JSON.stringify(order())}, { status: 402, headers: { 'PAYMENT-REQUIRED': ${JSON.stringify(encodePaymentRequiredHeader(quote))} } })
+        : new Response(null, { status: 409 });
+      if (signed) return Response.json({ order_id: ${JSON.stringify(orderId)}, state: 'pending', transaction: ${JSON.stringify(tx)} }, { status: 202 });
       if (body?.action === 'reconcile') return Response.json({ order_id: ${JSON.stringify(orderId)}, state: 'pending' }, { status: 202 });
-      if (${JSON.stringify(mode)} === 'sufficient') return Response.json({ ...status, balance: 55, low_credit: false });
-      if (${JSON.stringify(mode)} === 'pending') return Response.json({ ...status, pending: { order_id: ${JSON.stringify(orderId)}, state: 'open' } });
+      if (mode === 'sufficient') return Response.json({ ...status, balance: 55, low_credit: false });
+      if (mode === 'pending') return Response.json({ ...status, pending: { order_id: ${JSON.stringify(orderId)}, state: 'open' } });
       return Response.json(status);
     };`;
   const preload = `data:text/javascript;base64,${Buffer.from(fixture).toString('base64')}`;
   const cli = fileURLToPath(new URL('../dist/index.js', import.meta.url));
   return new Promise((resolve, reject) => {
-    const proc = spawn(process.execPath, ['--import', preload, cli, 'x402', ...args], { env: process.env, stdio: 'pipe' });
+    const proc = spawn(process.execPath, ['--import', preload, cli, 'x402', ...args], { env, stdio: 'pipe' });
     let stdout = '', stderr = '';
-    const timer = setTimeout(() => { proc.kill(); reject(new Error(`CLI did not exit without a wallet key (${mode}): ${stdout}${stderr}`)); }, 15_000);
+    const timer = setTimeout(() => { proc.kill(); reject(new Error(`CLI did not exit (${mode}): ${stdout}${stderr}`)); }, 15_000);
+    if (input !== undefined) proc.stdin.end(input);
     proc.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
     proc.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
     proc.on('error', error => { clearTimeout(timer); reject(error); });
@@ -267,4 +339,48 @@ test('executable requires explicit automation flags and reports unsigned no-key 
   assert.equal(code, 0, stderr);
   assert.equal(JSON.parse(stdout).pending.order_id, orderId);
   assert.equal(stderr.trim(), 'MOCK_REQUESTS=status');
+});
+
+test('executable rejects duplicate options and incorrect raw option arity before fetch', async () => {
+  const balance = ['test-balance', '--origin', origin];
+  const auto = ['auto-topup', '--origin', origin, '--pay-to', recipient, '--max-usdc', '0.01', '--yes', '--key-stdin'];
+  for (const args of [
+    [...balance, `--origin=${origin}`], [...balance, '--json', '--json'], [...balance, '--json', 'true'],
+    ['test-balance', '--origin', '--json'], ['test-balance', '--origin='], ['test-balance', '--origin', ''],
+    ['--origin', origin, 'test-balance', '--json'], [...auto, '--yes'], [...auto, '--max-usdc', '0.02'],
+    ['test-reconcile', '--origin', origin, '--order-id', orderId, '--transaction', '--json'],
+  ]) {
+    const { code, stdout, stderr } = await runCli('sufficient', args);
+    assert.equal(code, 1, stderr);
+    assert.equal(stdout, '');
+    assert.match(stderr, /Invalid x402 options/);
+    assert.match(stderr, /MOCK_REQUESTS=\s*$/);
+  }
+  const { code, stdout, stderr } = await runCli('sufficient', ['test-balance', `--origin=${origin}`, '--json']);
+  assert.equal(code, 0, stderr);
+  assert.equal(JSON.parse(stdout).balance, 55);
+  assert.equal(stderr.trim(), 'MOCK_REQUESTS=status');
+});
+
+test('executable reports an origin mismatch before fetch and signed pending without claiming credit', async () => {
+  const denied = await runCli('sufficient', ['test-balance', '--origin', origin], {
+    env: { ...process.env, MOMOAI_X402_TEST_ORIGIN: 'https://other.example' },
+  });
+  assert.equal(denied.code, 1, denied.stderr);
+  assert.equal(denied.stdout, '');
+  assert.match(denied.stderr, /--origin must match MOMOAI_X402_TEST_ORIGIN/);
+  assert.match(denied.stderr, /MOCK_REQUESTS=\s*$/);
+
+  const args = ['auto-topup', '--origin', origin, '--pay-to', recipient, '--max-usdc', '0.01', '--yes', '--key-stdin'];
+  const text = await runCli('signed-pending', args, { input: `${key}\n` });
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, /pending\. Credits are not confirmed\. Reconcile this order/);
+  assert.match(text.stdout, new RegExp(tx));
+  assert.doesNotMatch(text.stdout, /No payment sent/);
+  assert.equal(text.stderr.trim(), 'MOCK_REQUESTS=status,open,pay');
+
+  const json = await runCli('signed-pending', [...args, '--json'], { input: `${key}\n` });
+  assert.equal(json.code, 0, json.stderr);
+  assert.deepEqual(JSON.parse(json.stdout), { network: X402_NETWORK, account, order_id: orderId, state: 'pending', transaction: tx });
+  assert.equal(json.stderr.trim(), 'MOCK_REQUESTS=status,open,pay');
 });

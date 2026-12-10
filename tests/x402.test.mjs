@@ -47,14 +47,29 @@ test('testnet command opts into a trusted origin, recipient, and exact decimal l
   assert.ok(completer('$x402 ')[0].includes('quote '));
 });
 
-test('quote mode sends no wallet authorization and rejects unsupported network, asset or resource', async t => {
+test('market quote ignores the test-credit origin pin, sends no bearer, and validates the offer', async t => {
+  const savedPin = process.env.MOMOAI_X402_TEST_ORIGIN;
+  const savedToken = process.env.MOMOAI_X402_TEST_TOKEN;
+  t.after(() => {
+    if (savedPin === undefined) delete process.env.MOMOAI_X402_TEST_ORIGIN;
+    else process.env.MOMOAI_X402_TEST_ORIGIN = savedPin;
+    if (savedToken === undefined) delete process.env.MOMOAI_X402_TEST_TOKEN;
+    else process.env.MOMOAI_X402_TEST_TOKEN = savedToken;
+  });
+  process.env.MOMOAI_X402_TEST_ORIGIN = 'https://other.example';
+  process.env.MOMOAI_X402_TEST_TOKEN = `x402_test_${'A'.repeat(43)}`;
   let nextQuote = paymentRequired;
   t.mock.method(globalThis, 'fetch', async (destination, init) => {
     assert.equal(String(destination), url.href);
     assert.equal(init.redirect, 'error');
-    assert.equal(new Headers(init.headers).get('payment-signature'), null);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('authorization'), null);
+    assert.equal(headers.get('payment-signature'), null);
     return challenge(nextQuote);
   });
+  const log = t.mock.method(console, 'log', () => {});
+  await x402Command({ name: 'x402', args: ['quote'], flags: { origin: url.origin, json: true } });
+  assert.equal(JSON.parse(log.mock.calls[0].arguments[0]).url, url.href);
   const quote = await fetchX402Quote(url);
   assert.deepEqual(quote.summary, { url: url.href, network: X402_NETWORK, asset: X402_ASSET, payTo, amountUSDC: '0.01' });
   for (const inner of [{ ...offer, network: 'eip155:8453' }, { ...offer, asset: payTo }, { ...offer, maxTimeoutSeconds: 1000 },
