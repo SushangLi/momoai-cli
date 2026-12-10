@@ -6,7 +6,7 @@ type Rule = {
   subcommandFlags?: Record<string, string[]>;
 };
 
-const commands = ['login', 'register', 'explore', 'exchange', 'model', 'permission', 'run', 'config', 'agent', 'help', 'quit'];
+const commands = ['login', 'register', 'explore', 'exchange', 'model', 'permission', 'run', 'config', 'agent', 'x402', 'help', 'quit'];
 
 const rules: Record<string, Rule> = {
   login: { flags: ['--account','--username','--email','--password-stdin'] },
@@ -23,6 +23,13 @@ const rules: Record<string, Rule> = {
       listings: ['--agent', '--json'],
       buy: ['--tokens', '--max-price'],
       sell: ['--tokens', '--price']
+    }
+  },
+  x402: {
+    subcommands: ['quote', 'pay', 'help'],
+    subcommandFlags: {
+      quote: ['--origin', '--json'],
+      pay: ['--origin', '--pay-to', '--max-usdc', '--yes', '--key-stdin', '--json'],
     }
   },
   model: {

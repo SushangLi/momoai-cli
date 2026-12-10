@@ -139,6 +139,19 @@ node dist/index.js exchange buy <agent_id> --tokens 1000 --max-price <credits_pe
 node dist/index.js agent call https://momoai.pro/a2a/agents/<agent_id> "Return a short demo result." --capability <capability_id> --json
 ```
 
+### x402 market snapshot (Base Sepolia only)
+
+Use a trusted MOMOAI test instance with x402 enabled. For a local instance or SSH tunnel listening on `127.0.0.1:18888`:
+
+```bash
+momoai x402 quote --origin http://127.0.0.1:18888
+momoai x402 pay --origin http://127.0.0.1:18888 --pay-to <operator-verified-recipient> --max-usdc 0.01
+```
+
+Replace `<operator-verified-recipient>` with the address obtained independently from the test operator. `quote` never signs or pays. `pay` requires an explicit spend cap, exact recipient match and terminal confirmation, then reads a disposable Base Sepolia wallet key without echo. Run `pay` from your shell, not the interactive chat prompt. A trusted remote instance must use HTTPS. Add `--json` for machine-readable output.
+
+For automation, pass `--yes --key-stdin` together and pipe only the disposable test wallet key from your secret manager. Neither command stores keys in CLI config, and you should never use a mainnet wallet or pass its key as a flag. The CLI accepts only x402 v2 `exact` on `eip155:84532` with the known Base Sepolia test USDC contract. It will not follow redirects or retry a signed request. If payment or delivery is uncertain, reconcile any reported hash before paying again. This does not change model invocation, marketplace token purchases, or the production x402 setting.
+
 ## Demo and Verification
 
 The project has three public onboarding and verification paths:

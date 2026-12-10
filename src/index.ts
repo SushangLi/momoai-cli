@@ -19,7 +19,7 @@ import { sendChat } from './chat.js';
 import { loadConfig } from './config.js';
 import type { ConfirmTool } from './tools.js';
 
-const cliCommands = new Set(['login', 'register', 'explore', 'exchange', 'model', 'permission', 'run', 'config', 'agent', 'help', 'quit']);
+const cliCommands = new Set(['login', 'register', 'explore', 'exchange', 'model', 'permission', 'run', 'config', 'agent', 'x402', 'help', 'quit']);
 
 function help() {
   console.log(`Commands:
@@ -35,6 +35,8 @@ function help() {
   $permission part|full
   $run <agent_id> [--json]
   $agent profile|publish|update-listing|serve|connect|openclaw|card|market-card|call ...
+  $x402 quote --origin <test-server-origin> [--json]
+  momoai x402 pay --origin <test-server-origin> --pay-to <address> --max-usdc <amount>  # Base Sepolia only, from shell
   $config show [--show-secrets]
   $config reset key [--show-secrets]
   $config reset password
@@ -44,7 +46,7 @@ In interactive CLI, text without $ is sent to the current $model.
 Agent plan/tool/observe trace is visible by default. Add --hide-agent-trace to hide it.`);
 }
 
-async function dispatch(command: ParsedCommand) {
+async function dispatch(command: ParsedCommand, interactive: boolean) {
   switch (command.name) {
     case 'login':
       return loginCommand(command);
@@ -64,6 +66,10 @@ async function dispatch(command: ParsedCommand) {
       return permissionCommand(command);
     case 'agent':
       return agentCommand(command);
+    case 'x402': {
+      const { x402Command } = await import('./commands/x402.js');
+      return x402Command(command, interactive);
+    }
     case 'help':
       return help();
     case 'quit':
@@ -83,7 +89,7 @@ async function runLine(line: string, confirmTool?: ConfirmTool) {
 
   const command = parseCommand(line);
   if (!command) return;
-  await dispatch(command);
+  await dispatch(command, confirmTool !== undefined);
 }
 
 async function main() {
