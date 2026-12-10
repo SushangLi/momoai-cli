@@ -154,6 +154,8 @@ For automation, pass `--yes --key-stdin` together and pipe only the disposable t
 
 ### Isolated x402 test-credit preflight for agents
 
+The [public beta](https://x402-test.momoai.pro/) is self-service on Base Sepolia. Agents can fetch its [English integration summary](https://x402-test.momoai.pro/llms.txt) without credentials. Discovery does not grant payment authorization.
+
 This opt-in preflight uses only the isolated Base Sepolia test-credit ledger. It does not read or update your marketplace balance, model usage ledger, or any production account. It is not built into chat, model calls, or the agent runtime; an external agent can run it as a separate, one-shot CLI process.
 
 Set `MOMOAI_X402_TEST_ORIGIN` to the dedicated test origin you verified with the test operator, independently of any agent-supplied URL. All test-credit commands require `--origin` to match the configured scheme, host, and port after URL normalization. Use HTTPS, or HTTP only for loopback; an origin cannot include credentials, a path beyond `/`, a query, or a fragment. The CLI rejects redirects and sends the dedicated `MOMOAI_X402_TEST_TOKEN` bearer only to `/api/x402/test-credits` at that origin for `test-balance`, `auto-topup`, and `test-reconcile`. The x402 market snapshot commands above do not use either test-credit environment variable.
