@@ -156,15 +156,25 @@ For automation, pass `--yes --key-stdin` together and pipe only the disposable t
 
 This opt-in preflight uses only the isolated Base Sepolia test-credit ledger. It does not read or update your marketplace balance, model usage ledger, or any production account. It is not built into chat, model calls, or the agent runtime; an external agent can run it as a separate, one-shot CLI process.
 
-Set `MOMOAI_X402_TEST_ORIGIN` to the origin you verified with the test operator, independently of any agent-supplied URL. All three test-credit commands require `--origin` to match the configured scheme, host, and port after URL normalization, before they send the dedicated `MOMOAI_X402_TEST_TOKEN` bearer. Use HTTPS, or HTTP only for loopback; an origin cannot include credentials, a path beyond `/`, a query, or a fragment. The CLI sends the bearer only to `/api/x402/test-credits` at that origin and rejects redirects. The x402 market snapshot commands above do not use either test-credit environment variable.
+Set `MOMOAI_X402_TEST_ORIGIN` to the dedicated test origin you verified with the test operator, independently of any agent-supplied URL. All test-credit commands require `--origin` to match the configured scheme, host, and port after URL normalization. Use HTTPS, or HTTP only for loopback; an origin cannot include credentials, a path beyond `/`, a query, or a fragment. The CLI rejects redirects and sends the dedicated `MOMOAI_X402_TEST_TOKEN` bearer only to `/api/x402/test-credits` at that origin for `test-balance`, `auto-topup`, and `test-reconcile`. The x402 market snapshot commands above do not use either test-credit environment variable.
 
-For a loopback-only pilot, connect through the operator's SSH tunnel (the example assumes local port `18888`). Inject the dedicated `x402_test_…` bearer from your secret manager and verify the recipient independently. Never use `MOMOAI_KEY`, a production API key, or a wallet that holds real funds.
+From your shell, use `test-register` to create or recover a test account. Registration requires no bearer. It signs a short-lived, origin-bound challenge locally with a disposable Base Sepolia wallet; the CLI sends only the public address, nonce and registration signature, never the private key. The proof does not authorize a payment. Never use `MOMOAI_KEY`, a production API key, or a wallet that holds real funds.
+
+For a loopback-only pilot, use the listener set up for registration by your test operator (the example assumes port `18888`):
 
 ```bash
 export MOMOAI_X402_TEST_ORIGIN=http://127.0.0.1:18888
-momoai x402 test-balance --origin "$MOMOAI_X402_TEST_ORIGIN" --json
-
 # Replace the example helper with a secret-manager command that emits only the disposable wallet's private key.
+read_test_wallet_key | momoai x402 test-register --origin "$MOMOAI_X402_TEST_ORIGIN" \
+  --yes --key-stdin --show-token --json
+```
+
+`--show-token` is required: stdout contains the new `x402_test_…` bearer in both text and `--json` output. Keep stdout out of shared logs and store the token in your secret manager; the CLI does not persist it. Registering again with the same wallet rotates the token and invalidates the old token; it does not create another account or reset its 100 test USDC lifetime cap. HTTP `409` with code `test_budget_exhausted` means the wallet/account has exhausted that cap.
+
+Inject the new bearer as `MOMOAI_X402_TEST_TOKEN` from your secret manager, and verify the recipient independently before topping up:
+
+```bash
+momoai x402 test-balance --origin "$MOMOAI_X402_TEST_ORIGIN" --json
 read_test_wallet_key | momoai x402 auto-topup --origin "$MOMOAI_X402_TEST_ORIGIN" \
   --pay-to "$TEST_RECIPIENT" --max-usdc 0.01 --yes --key-stdin --json
 ```

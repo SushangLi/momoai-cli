@@ -26,10 +26,11 @@ const rules: Record<string, Rule> = {
     }
   },
   x402: {
-    subcommands: ['quote', 'pay', 'test-balance', 'auto-topup', 'test-reconcile', 'help'],
+    subcommands: ['quote', 'pay', 'test-register', 'test-balance', 'auto-topup', 'test-reconcile', 'help'],
     subcommandFlags: {
       quote: ['--origin', '--json'],
       pay: ['--origin', '--pay-to', '--max-usdc', '--yes', '--key-stdin', '--json'],
+      'test-register': ['--origin', '--yes', '--key-stdin', '--show-token', '--json'],
       'test-balance': ['--origin', '--json'],
       'auto-topup': ['--origin', '--pay-to', '--max-usdc', '--yes', '--key-stdin', '--json'],
       'test-reconcile': ['--origin', '--order-id', '--transaction', '--json'],

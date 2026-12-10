@@ -3,14 +3,17 @@ import { createInterface } from 'node:readline/promises';
 import { readSecret } from '../identity.js';
 import { flagString, parseCommand, type ParsedCommand } from '../parser.js';
 import { expectedPayee, fetchX402Quote, marketUrl, parseUSDC, payX402Quote } from '../x402.js';
-import { autoTopUpTestCredits, getTestCreditStatus, reconcileTestCredits } from '../x402-test-credits.js';
+import { autoTopUpTestCredits, getTestCreditStatus, reconcileTestCredits, registerTestCredits } from '../x402-test-credits.js';
 
 const USAGE = `Base Sepolia only (disposable test USDC wallet):
   momoai x402 quote --origin <test-server-origin> [--json]
   momoai x402 pay --origin <test-server-origin> --pay-to <trusted-address> --max-usdc <amount> [--json]
   Non-interactive pay: add --yes --key-stdin together and pipe only the test wallet key via stdin.
 
-Isolated test credits only (requires MOMOAI_X402_TEST_TOKEN and matching MOMOAI_X402_TEST_ORIGIN):
+Isolated test credits only (requires matching MOMOAI_X402_TEST_ORIGIN):
+  momoai x402 test-register --origin <test-server-origin> --yes --key-stdin --show-token [--json]
+  test-register requires no bearer and prints the new test token. Pipe only a disposable test wallet key from your shell.
+  The remaining test-credit commands require MOMOAI_X402_TEST_TOKEN:
   momoai x402 test-balance --origin <test-server-origin> [--json]
   momoai x402 auto-topup --origin <test-server-origin> --pay-to <trusted-address> --max-usdc <amount> --yes --key-stdin [--json]
   momoai x402 test-reconcile --origin <test-server-origin> --order-id <id> [--transaction <hash>] [--json]
@@ -20,14 +23,15 @@ const USDC_OPTIONS = ['pay-to', 'max-usdc'];
 const SUBCOMMANDS: Record<string, { booleans: string[]; options?: string[] }> = {
   quote: { booleans: ['json'] },
   pay: { booleans: ['json', 'yes', 'key-stdin'], options: USDC_OPTIONS },
+  'test-register': { booleans: ['json', 'yes', 'key-stdin', 'show-token'] },
   'test-balance': { booleans: ['json'] },
   'auto-topup': { booleans: ['json', 'yes', 'key-stdin'], options: USDC_OPTIONS },
   'test-reconcile': { booleans: ['json'], options: ['order-id', 'transaction'] },
 };
 const INVALID_OPTIONS = 'Invalid x402 options. Run momoai x402 help. Never pass a wallet key as an argument.';
 
-function isTestCreditSubcommand(sub: string | undefined): sub is 'test-balance' | 'auto-topup' | 'test-reconcile' {
-  return sub === 'test-balance' || sub === 'auto-topup' || sub === 'test-reconcile';
+function isTestCreditSubcommand(sub: string | undefined): sub is 'test-register' | 'test-balance' | 'auto-topup' | 'test-reconcile' {
+  return sub === 'test-register' || sub === 'test-balance' || sub === 'auto-topup' || sub === 'test-reconcile';
 }
 
 export async function x402ShellCommand(argv: string[], legacyLine: string) {
@@ -94,6 +98,17 @@ export async function x402Command(command: ParsedCommand, interactive = false) {
     throw new Error(INVALID_OPTIONS);
   }
   const origin = requireFlag(flags, 'origin');
+  if (sub === 'test-register') {
+    if (interactive || stdin.isTTY || flags.yes !== true || flags['key-stdin'] !== true || flags['show-token'] !== true) {
+      throw new Error('Run momoai x402 test-register directly from your shell with --yes --key-stdin --show-token and pipe a disposable wallet key. No registration was attempted.');
+    }
+    const result = await registerTestCredits(origin, walletFromStdin);
+    console.log(flags.json ? JSON.stringify(result) :
+      `Base Sepolia test-credit account: ${result.account}\nWallet: ${result.payer}\nBalance: ${result.balance}\n` +
+      `Lifetime limit: ${result.lifetime_limit_usdc} test USDC\nToken expires at (Unix seconds): ${result.expires_at}\n` +
+      `MOMOAI_X402_TEST_TOKEN: ${result.token}`);
+    return;
+  }
   if (sub === 'test-balance') {
     const status = await getTestCreditStatus(origin);
     console.log(flags.json ? JSON.stringify(status) :

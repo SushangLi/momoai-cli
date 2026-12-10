@@ -5,7 +5,11 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { expectedPayee, parseUSDC, trustedX402Url, X402_ASSET, X402_NETWORK } from './x402.js';
 
 const PATH = '/api/x402/test-credits';
-const TOKEN = /^x402_test_[A-Za-z0-9_-]{43}$/;
+const REGISTER_PATH = `${PATH}/register`;
+const TOKEN = /^x402_test_[A-Za-z0-9_-]{43}(?![\s\S])/;
+const REGISTRATION_NONCE = /^[0-9a-f]{64}(?![\s\S])/;
+const REGISTRATION_TTL_SECONDS = 300;
+const LIFETIME_LIMIT_USDC = '100';
 const ADDRESS = /^0x[0-9A-Fa-f]{40}(?![\s\S])/;
 const HASH = /^0x[0-9A-Fa-f]{64}(?![\s\S])/;
 const AMOUNT = /^[1-9]\d{0,11}(?![\s\S])/;
@@ -81,20 +85,24 @@ async function readJson(response: Response) {
   }
 }
 
-function testCreditClient(origin: string) {
-  const url = trustedX402Url(origin, PATH);
+function pinnedTestCreditUrl(origin: string, path: string) {
+  const url = trustedX402Url(origin, path);
   const configuredOrigin = process.env.MOMOAI_X402_TEST_ORIGIN;
   if (!configuredOrigin) throw new Error('Set MOMOAI_X402_TEST_ORIGIN to the trusted test-credit server origin.');
   let pinnedOrigin: string;
   try {
-    pinnedOrigin = trustedX402Url(configuredOrigin, PATH).origin;
+    pinnedOrigin = trustedX402Url(configuredOrigin, path).origin;
   } catch {
     throw new Error('MOMOAI_X402_TEST_ORIGIN must be an HTTPS origin without credentials or a path (HTTP is allowed only on loopback).');
   }
   if (url.origin !== pinnedOrigin) throw new Error('--origin must match MOMOAI_X402_TEST_ORIGIN.');
+  return url;
+}
 
+function testCreditClient(origin: string) {
+  const url = pinnedTestCreditUrl(origin, PATH);
   const token = process.env.MOMOAI_X402_TEST_TOKEN;
-  if (!token || !TOKEN.test(token) || token.length !== 53) {
+  if (!token || !TOKEN.test(token)) {
     throw new Error('Set MOMOAI_X402_TEST_TOKEN to the dedicated x402_test_ bearer token; never use a main API key.');
   }
   const request = (action?: Action, signature?: string) => fetch(url, {
@@ -135,6 +143,91 @@ async function fetchStatus(client: Client): Promise<Status> {
 
 export function getTestCreditStatus(origin: string) {
   return fetchStatus(testCreditClient(origin));
+}
+
+function futureEpoch(value: unknown, now: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > now;
+}
+
+function registrationExpiry(value: unknown): value is number {
+  const now = Math.floor(Date.now() / 1000);
+  return futureEpoch(value, now) && value <= now + REGISTRATION_TTL_SECONDS;
+}
+
+function registrationMessage(origin: string, payer: string, nonce: string, expiresAt: number) {
+  return [
+    'MomoAI x402 Test Registration',
+    `Origin: ${origin}`,
+    `Network: ${X402_NETWORK}`,
+    `Wallet: ${payer.toLowerCase()}`,
+    `Nonce: ${nonce}`,
+    `Expires: ${expiresAt}`,
+    'This signature registers or recovers a test account. It does not authorize a payment.',
+  ].join('\n');
+}
+
+type RegistrationAction = { action: 'challenge'; payer: Hex } | { action: 'register'; payer: Hex; nonce: string; signature: Hex };
+
+async function requestRegistration(url: URL, action: RegistrationAction) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(action),
+    redirect: 'error',
+    cache: 'no-store',
+    credentials: 'omit',
+    signal: AbortSignal.timeout(20_000),
+  }).catch(() => {
+    if (action.action === 'challenge') throw new Error('Could not reach the x402 test-registration endpoint directly. No proof was sent.');
+    throw new Error('Could not confirm x402 test registration. No automatic retry; registration may have rotated the account token.');
+  });
+  if (response.status === 200) return readJson(response);
+  if (response.status === 409) {
+    const body = await readJson(response);
+    if (body?.code === 'test_budget_exhausted' || jsonObject(body?.error)?.code === 'test_budget_exhausted') {
+      throw new Error('x402 test-credit lifetime budget exhausted for this wallet/account (HTTP 409: test_budget_exhausted).');
+    }
+  }
+  discard(response);
+  throw new Error(`x402 test registration ${action.action} failed (HTTP ${response.status}).`);
+}
+
+export async function registerTestCredits(origin: string, readKey: () => Promise<string>) {
+  const url = pinnedTestCreditUrl(origin, REGISTER_PATH);
+  const key = await readKey();
+  if (!HASH.test(key)) throw new Error('Expected a disposable testnet wallet private key (0x followed by 64 hex digits).');
+  let wallet;
+  try {
+    wallet = privateKeyToAccount(key as Hex);
+  } catch {
+    throw new Error('Could not load that disposable testnet wallet. No proof was sent.');
+  }
+  const payer = wallet.address;
+  const challenge = await requestRegistration(url, { action: 'challenge', payer });
+  if (challenge?.network !== X402_NETWORK || !payerAddress(challenge.payer) ||
+      challenge.payer.toLowerCase() !== payer.toLowerCase() || !registrationExpiry(challenge.expires_at) ||
+      typeof challenge.nonce !== 'string' || !REGISTRATION_NONCE.test(challenge.nonce)) {
+    throw new Error('Invalid or expired Base Sepolia test-registration challenge. No proof was sent.');
+  }
+  const { nonce, expires_at: expiresAt } = challenge;
+  const message = registrationMessage(url.origin, payer, nonce, expiresAt);
+  if (challenge.message !== message) throw new Error('Invalid Base Sepolia test-registration message. No proof was sent.');
+
+  let signature: Hex;
+  try {
+    signature = await wallet.signMessage({ message });
+  } catch {
+    throw new Error('Could not sign with that disposable testnet wallet. No proof was sent.');
+  }
+  if (!registrationExpiry(expiresAt)) throw new Error('Invalid or expired Base Sepolia test-registration challenge. No proof was sent.');
+  const result = await requestRegistration(url, { action: 'register', payer, nonce, signature });
+  if (result?.network !== X402_NETWORK || !payerAddress(result.payer) || result.payer.toLowerCase() !== payer.toLowerCase() ||
+      !identifier(result.account) || !balance(result.balance) || result.lifetime_limit_usdc !== LIFETIME_LIMIT_USDC ||
+      !futureEpoch(result.expires_at, Math.floor(Date.now() / 1000)) || typeof result.token !== 'string' || !TOKEN.test(result.token)) {
+    throw new Error('Invalid Base Sepolia test-registration result. The account token may have been rotated.');
+  }
+  return { network: X402_NETWORK, account: result.account, payer: result.payer, token: result.token,
+    balance: result.balance, lifetime_limit_usdc: LIFETIME_LIMIT_USDC, expires_at: result.expires_at };
 }
 
 function decodeQuote(response: Response, url: URL) {

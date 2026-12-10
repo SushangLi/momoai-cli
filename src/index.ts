@@ -37,6 +37,7 @@ function help() {
   $agent profile|publish|update-listing|serve|connect|openclaw|card|market-card|call ...
   $x402 quote --origin <test-server-origin> [--json]
   momoai x402 pay --origin <test-server-origin> --pay-to <address> --max-usdc <amount>  # Base Sepolia only, from shell
+  momoai x402 test-register --origin <test-server-origin> --yes --key-stdin --show-token [--json]
   $x402 test-balance --origin <test-server-origin> [--json]
   momoai x402 auto-topup --origin <test-server-origin> --pay-to <address> --max-usdc <amount> --yes --key-stdin [--json]
   $x402 test-reconcile --origin <test-server-origin> --order-id <id> [--transaction <hash>] [--json]
