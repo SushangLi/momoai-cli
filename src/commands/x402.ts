@@ -3,11 +3,27 @@ import { createInterface } from 'node:readline/promises';
 import { readSecret } from '../identity.js';
 import { flagString, type ParsedCommand } from '../parser.js';
 import { expectedPayee, fetchX402Quote, marketUrl, parseUSDC, payX402Quote } from '../x402.js';
+import { autoTopUpTestCredits, getTestCreditStatus, reconcileTestCredits } from '../x402-test-credits.js';
 
 const USAGE = `Base Sepolia only (disposable test USDC wallet):
   momoai x402 quote --origin <test-server-origin> [--json]
   momoai x402 pay --origin <test-server-origin> --pay-to <trusted-address> --max-usdc <amount> [--json]
-  Non-interactive: add --yes --key-stdin together and pipe only the test wallet key via stdin.`;
+  Non-interactive pay: add --yes --key-stdin together and pipe only the test wallet key via stdin.
+
+Isolated test credits only (requires MOMOAI_X402_TEST_TOKEN, never the main API key):
+  momoai x402 test-balance --origin <test-server-origin> [--json]
+  momoai x402 auto-topup --origin <test-server-origin> --pay-to <trusted-address> --max-usdc <amount> --yes --key-stdin [--json]
+  momoai x402 test-reconcile --origin <test-server-origin> --order-id <id> [--transaction <hash>] [--json]
+  auto-topup is one run from a shell. It never pays a prior order or retries a signed request.`;
+
+const USDC_OPTIONS = ['pay-to', 'max-usdc'];
+const SUBCOMMANDS: Record<string, { booleans: string[]; options?: string[] }> = {
+  quote: { booleans: ['json'] },
+  pay: { booleans: ['json', 'yes', 'key-stdin'], options: USDC_OPTIONS },
+  'test-balance': { booleans: ['json'] },
+  'auto-topup': { booleans: ['json', 'yes', 'key-stdin'], options: USDC_OPTIONS },
+  'test-reconcile': { booleans: ['json'], options: ['order-id', 'transaction'] },
+};
 
 function requireFlag(flags: ParsedCommand['flags'], name: string) {
   const value = flagString(flags, name);
@@ -35,13 +51,36 @@ export async function x402Command(command: ParsedCommand, interactive = false) {
     console.log(USAGE);
     return;
   }
-  if (rest.length || (sub !== 'quote' && sub !== 'pay')) throw new Error(USAGE);
-  const booleans = sub === 'quote' ? ['json'] : ['json', 'yes', 'key-stdin'];
-  const allowed = new Set(['origin', ...booleans, ...(sub === 'pay' ? ['pay-to', 'max-usdc'] : [])]);
+  if (rest.length || !sub || !Object.hasOwn(SUBCOMMANDS, sub)) throw new Error(USAGE);
+  const { booleans, options = [] } = SUBCOMMANDS[sub];
+  const allowed = new Set(['origin', ...booleans, ...options]);
   if (Object.keys(flags).some(flag => !allowed.has(flag)) || booleans.some(flag => Object.hasOwn(flags, flag) && flags[flag] !== true)) {
     throw new Error('Invalid x402 options. Run momoai x402 help. Never pass a wallet key as an argument.');
   }
-  const url = marketUrl(requireFlag(flags, 'origin'));
+  const origin = requireFlag(flags, 'origin');
+  if (sub === 'test-balance') {
+    const status = await getTestCreditStatus(origin);
+    console.log(flags.json ? JSON.stringify(status) :
+      `Base Sepolia test-credit balance: ${status.balance} (threshold: ${status.threshold}; low credit: ${status.low_credit ? 'yes' : 'no'})\n` +
+      (status.pending ? `Active order: ${status.pending.order_id} (${status.pending.state})` : 'No active test-credit order.'));
+    return;
+  }
+  if (sub === 'auto-topup' || sub === 'test-reconcile') {
+    if (sub === 'auto-topup' && (interactive || stdin.isTTY || flags.yes !== true || flags['key-stdin'] !== true)) {
+      throw new Error('Run momoai x402 auto-topup directly from your shell with both --yes and --key-stdin and pipe a disposable wallet key. No payment was sent.');
+    }
+    const result = sub === 'auto-topup'
+      ? await autoTopUpTestCredits(origin, requireFlag(flags, 'pay-to'), requireFlag(flags, 'max-usdc'), walletFromStdin)
+      : await reconcileTestCredits(origin, requireFlag(flags, 'order-id'), Object.hasOwn(flags, 'transaction') ? requireFlag(flags, 'transaction') : undefined);
+    if (flags.json) console.log(JSON.stringify(result));
+    else if (result.state === 'credited') console.log(`Base Sepolia test-credit order ${result.order_id}: credited ${result.credited}; balance ${result.balance}.\nTransaction: ${result.transaction}`);
+    else if (result.state === 'sufficient') console.log(`Base Sepolia test-credit balance is sufficient (${result.balance}). No payment sent.`);
+    else if (result.state === 'not_opened') console.log('Test-credit order not opened (an active order may exist or top-up is no longer required). No payment sent.');
+    else console.log(`Base Sepolia test-credit order ${result.order_id}: ${result.state}. No payment sent.` +
+      ('transaction' in result && result.transaction ? `\nTransaction: ${result.transaction}` : ''));
+    return;
+  }
+  const url = marketUrl(origin);
   if (sub === 'quote') {
     const { summary } = await fetchX402Quote(url);
     console.log(flags.json ? JSON.stringify(summary) : `Base Sepolia test quote: ${summary.amountUSDC} test USDC\nRecipient: ${summary.payTo}\nToken: ${summary.asset}\nResource: ${summary.url}\nNo payment sent.`);

@@ -18,14 +18,19 @@ type Quote = {
   summary: { url: string; network: typeof X402_NETWORK; asset: string; payTo: string; amountUSDC: string };
 };
 
-export function marketUrl(origin: string): URL {
+export function trustedX402Url(origin: string, path: string): URL {
+  const error = '--origin must be an HTTPS origin without credentials or a path (HTTP is allowed only on loopback).';
+  if (!/^https?:\/\/[^\\/?#@\s]+\/?$/i.test(origin) || /[\u0000-\u001f\u007f]/.test(origin)) throw new Error(error);
   let url: URL;
-  try { url = new URL(origin); } catch { throw new Error('--origin must be a trusted Base Sepolia server origin.'); }
-  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) ||
-      url.username || url.password || url.search || url.hash || url.pathname !== '/') {
-    throw new Error('--origin must be an HTTPS origin without credentials or a path (HTTP is allowed only on loopback).');
+  try { url = new URL(origin); } catch { throw new Error(error); }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) {
+    throw new Error(error);
   }
-  return new URL(X402_PATH, url);
+  return new URL(path, url);
+}
+
+export function marketUrl(origin: string): URL {
+  return trustedX402Url(origin, X402_PATH);
 }
 
 export function expectedPayee(input: string): string {

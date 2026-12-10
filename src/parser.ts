@@ -37,7 +37,7 @@ export function parseCommand(line: string): ParsedCommand | null {
       continue;
     }
 
-    const [rawKey, inlineValue] = token.slice(2).split(/=(.*)/s).filter(Boolean);
+    const [rawKey, inlineValue] = token.slice(2).split(/=(.*)/s);
     if (inlineValue !== undefined) {
       flags[rawKey] = inlineValue;
       continue;

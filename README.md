@@ -152,6 +152,33 @@ Replace `<operator-verified-recipient>` with the address obtained independently 
 
 For automation, pass `--yes --key-stdin` together and pipe only the disposable test wallet key from your secret manager. Neither command stores keys in CLI config, and you should never use a mainnet wallet or pass its key as a flag. The CLI accepts only x402 v2 `exact` on `eip155:84532` with the known Base Sepolia test USDC contract. It will not follow redirects or retry a signed request. If payment or delivery is uncertain, reconcile any reported hash before paying again. This does not change model invocation, marketplace token purchases, or the production x402 setting.
 
+### Isolated x402 test-credit preflight for agents
+
+This opt-in preflight uses only the isolated Base Sepolia test-credit ledger. It does not read or update your marketplace balance, model usage ledger, or any production account. It is not built into chat, model calls, or the agent runtime; an external agent can run it as a separate, one-shot CLI process.
+
+Use the test operator's explicit origin and independently verified recipient. For a loopback-only pilot, connect through the operator's SSH tunnel (the example assumes local port `18888`). Inject the dedicated `x402_test_…` bearer as `MOMOAI_X402_TEST_TOKEN` from your secret manager. Never use `MOMOAI_KEY`, a production API key, or a wallet that holds real funds. The command uses only `/api/x402/test-credits` at that origin and rejects redirects.
+
+```bash
+momoai x402 test-balance --origin http://127.0.0.1:18888 --json
+
+# Replace the example helper with a secret-manager command that emits only the disposable wallet's private key.
+read_test_wallet_key | momoai x402 auto-topup --origin http://127.0.0.1:18888 \
+  --pay-to "$TEST_RECIPIENT" --max-usdc 0.01 --yes --key-stdin --json
+```
+
+Auto-top-up is off by default. The command needs both `--yes` and `--key-stdin`, a trusted recipient, and a per-run USDC cap. It reads the key only after verifying a new order and quote. If a prior order is active it reconciles once without signing; an open-order race returns without signing. A fresh order can produce only one signed `pay` request. No polling, redirect, or automatic settlement retry occurs.
+
+With `--json`, `test-balance` reports `balance`, `threshold`, `low_credit`, and any active order. Inspect the preflight's `state`, not just its exit code: `sufficient` means no payment needed, `credited` confirms a test credit (possibly from reconciling an older order), `open`/`pending` or `expired` are reconciliation results, and `not_opened` means the server declined to create a new order. An agent that needs a current balance after reconciliation or a race should use `test-balance`; it should not blindly rerun `auto-topup`.
+
+If the signed request's result is uncertain, stop and use the reported order ID, adding a known transaction hash if available. Reconciliation uses the dedicated bearer but never reads the wallet key or submits a signed payment:
+
+```bash
+momoai x402 test-reconcile --origin http://127.0.0.1:18888 \
+  --order-id "$TEST_ORDER_ID" --transaction "$BASE_SEPOLIA_TX_HASH" --json
+```
+
+Omit `--transaction` if no hash is known. Confirm the order's state before authorizing any further payment.
+
 ## Demo and Verification
 
 The project has three public onboarding and verification paths:
