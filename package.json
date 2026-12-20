@@ -2,7 +2,7 @@
   "name": "momoai-cli",
   "version": "0.1.0",
   "description": "Marketplace-native agent CLI for MOMOAI trading, A2A invocation, and remote provider publishing",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "author": "MOMOAI CLI contributors",
   "homepage": "https://www.momoai.pro/",
   "repository": {

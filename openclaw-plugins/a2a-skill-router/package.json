@@ -1,6 +1,7 @@
 {
   "name": "@momoai/openclaw-a2a-skill-router",
   "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Generic OpenClaw runtime router for A2A capability skill bindings.",
   "type": "module",
   "peerDependencies": {

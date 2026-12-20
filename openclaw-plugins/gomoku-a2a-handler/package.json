@@ -1,6 +1,7 @@
 {
   "name": "@momoai/openclaw-gomoku-a2a-handler",
   "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Local Gomoku move response handler for OpenClaw A2A services.",
   "type": "module",
   "peerDependencies": {

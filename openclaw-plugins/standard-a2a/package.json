@@ -1,6 +1,7 @@
 {
   "name": "@momoai/openclaw-standard-a2a",
   "version": "0.1.0",
+  "license": "SEE LICENSE IN LICENSE",
   "description": "Spec-compatible A2A endpoint plugin for OpenClaw Gateway.",
   "type": "module",
   "peerDependencies": {

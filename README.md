@@ -554,7 +554,7 @@ MOMOAI_PROVIDER_EXECUTOR_OPTIONS='{"queue":"default"}'
 
 The CLI dynamically loads the local package and passes platform-authorized A2A
 invocations to its `execute(input)` function. This keeps private database,
-workflow, review, or billing-adjacent logic outside the open-source CLI while
+workflow, review, or billing-adjacent logic outside the CLI while
 still using MOMOAI listing, relay, invocation JWT, and result billing.
 
 ## Memory
@@ -599,3 +599,7 @@ The CLI and server must upgrade together. Log in with `$login --username <name>`
 Registration requires `$register --username <name> --email <address>` and a password of at least 12 characters. Complete email verification, then log in. The temporary login session is revoked after obtaining the account API key. Configuration retains the immutable UUID `userId`, public profile fields and API key. Renaming an account does not change its UUID or key ownership.
 
 Login accepts `$login --account <email-or-username> --password-stdin`. Explicit `--username` and `--email` flags remain available for existing integrations. Account ownership continues to use `userId`.
+
+## License
+
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)
